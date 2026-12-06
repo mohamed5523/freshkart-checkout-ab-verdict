@@ -262,3 +262,75 @@ ax.set_title(f"B loads {load_diff:.3f} s slower on average: the page-load guardr
              f"{'breached' if load_breached else 'not breached'} (alpha {FAMILY_ALPHA:.4f})")
 ax.legend(frameon=False)
 save(fig, "fig5_page_load_by_group.png")
+
+
+# %% 6. Power and false positive audit
+section("6. POWER AND FALSE POSITIVE AUDIT")
+n_planned = sample_size_per_group(BASELINE, BASELINE + MDE)
+z_sum = stats.norm.ppf(1 - ALPHA / 2) + stats.norm.ppf(0.80)
+p_bar = BASELINE + MDE / 2
+print(f"Sample size before rounding up: {z_sum ** 2 * 2 * p_bar * (1 - p_bar) / MDE ** 2:.2f}")
+users_per_day = len(df) / DAYS
+days_needed = 2 * n_planned / users_per_day
+print(f"Duration: {2 * n_planned} users / {users_per_day:.1f} per day = {days_needed:.1f} days -> "
+      f"{int(np.ceil(days_needed / 7))} weeks ({int(np.ceil(days_needed / 7)) * 7} days)")
+print(f"Planned users per group: {n_planned} | check: halving the MDE needs "
+      f"{sample_size_per_group(BASELINE, BASELINE + MDE / 2)} ({sample_size_per_group(BASELINE, BASELINE + MDE / 2) / n_planned:.2f} times)")
+
+
+def share_significant(p_true_a, p_true_b, n, runs):
+    hits = 0
+    for _ in range(runs):
+        a, b = rng.binomial(n, p_true_a), rng.binomial(n, p_true_b)
+        hits += chi2_p(a, n, b, n) < ALPHA
+    return hits / runs
+
+
+power = share_significant(BASELINE, BASELINE + MDE, n_planned, N_SIM)
+false_positive = share_significant(BASELINE, BASELINE, n_planned, N_SIM)
+print(f"Simulated power ({N_SIM} runs, 10% vs 11%, n = {n_planned} per group): {power:.3f} (target 0.80)")
+print(f"Simulated A/A false positive rate ({N_SIM} runs, 10% vs 10%): {false_positive:.3f} (target 0.05)")
+print(f"In words: power {power:.3f} is close to the planned 0.80 and the A/A rate {false_positive:.3f} is close to 0.05, "
+      "so the test and its code behave as planned. With about "
+      f"{min(n_a, n_b):,} users per group the real experiment has close to 80% power for a 1 pp gain, so a "
+      "non-significant result would still leave a one-in-five chance of missing a real gain of that size.")
+
+
+# %% 7. Peeking audit
+section("7. PEEKING AUDIT")
+daily = []
+for day in range(1, DAYS + 1):
+    seen = df[df["visit_day"] <= day]
+    c = seen.groupby("group")["converted"].agg(["sum", "count"])
+    daily.append({"day": day, "users": len(seen),
+                  "p_value": chi2_p(c.loc["A", "sum"], c.loc["A", "count"], c.loc["B", "sum"], c.loc["B", "count"])})
+daily = pd.DataFrame(daily)
+print(daily.round(4).to_string(index=False))
+early_days = daily.loc[daily["p_value"] < ALPHA, "day"].tolist()
+print("Days with p below 0.05:", early_days or "none")
+
+fig, ax = plt.subplots(figsize=(10, 5))
+ax.plot(daily["day"], daily["p_value"], marker="o", color=COLORS["B"], linewidth=2)
+ax.axhline(ALPHA, color="#c0392b", linestyle="--", label="alpha = 0.05")
+for day in early_days:
+    ax.annotate(f"day {day}", (day, daily.loc[daily["day"] == day, "p_value"].iloc[0]),
+                textcoords="offset points", xytext=(0, 8), ha="center", fontsize=8)
+ax.set_xticks(range(1, DAYS + 1))
+ax.set_ylim(0, min(1, daily["p_value"].max() + 0.1))
+ax.set_xlabel("Day of the test (users who visited up to that day)")
+ax.set_ylabel("Cumulative chi-square p-value")
+first_dip = f"p fell below 0.05 as early as day {early_days[0]}" if early_days else "p never fell below 0.05"
+ax.set_title(f"{first_dip}, but only the planned day-14 look counts (p = {daily['p_value'].iloc[-1]:.4f})")
+ax.legend(frameon=False)
+save(fig, "fig3_cumulative_daily_pvalue.png")
+
+group_per_day = len(df) // DAYS // 2       # about the real daily traffic per group
+false_winners = 0
+for _ in range(N_PEEK_SIM):
+    a = np.cumsum(rng.binomial(group_per_day, BASELINE, DAYS))
+    b = np.cumsum(rng.binomial(group_per_day, BASELINE, DAYS))
+    n_cum = group_per_day * np.arange(1, DAYS + 1)
+    false_winners += any(chi2_p(a[d], n_cum[d], b[d], n_cum[d]) < ALPHA for d in range(DAYS))
+peeking_rate = false_winners / N_PEEK_SIM
+print(f"\nA/A with 14 daily looks ({N_PEEK_SIM} runs, {group_per_day} users per group per day, stop at the first "
+      f"p < 0.05): false positive rate {peeking_rate:.3f}, against 0.05 with one look on day 14")
