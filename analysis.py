@@ -403,3 +403,62 @@ print(f"Revenue per visitor (descriptive): A {revenue_a:.2f} EGP | B {revenue_b:
       f"{(revenue_b - revenue_a) * per_visitors:,.0f} EGP per {per_visitors:,} visitors")
 print(f"Average order value difference B - A: {order_b.mean() - order_a.mean():.2f} EGP "
       f"({label(aov_test.pvalue, FAMILY_ALPHA)}), so the revenue picture follows the extra orders, not bigger baskets.")
+
+
+# %% 10. AI verification: prompt with aggregated numbers only
+section("10. AI PROMPT (aggregated numbers only, no rows)")
+prompt = (
+    "We ran a 14-day A/B test of a grocery app checkout. Users were randomly assigned.\n"
+    f"Group A (current three-step checkout): {n_a:,} users, {x_a:,} purchases.\n"
+    f"Group B (new one-page checkout): {n_b:,} users, {x_b:,} purchases.\n"
+    f"Refunds among purchasers: A {refund_a} of {conv_a:,}, B {refund_b} of {conv_b:,}.\n"
+    f"Page-load time in seconds: A mean {load_a.mean():.3f}, standard deviation {load_a.std(ddof=1):.3f}, "
+    f"n = {len(load_a):,}; B mean {load_b.mean():.3f}, standard deviation {load_b.std(ddof=1):.3f}, n = {len(load_b):,}.\n"
+    "What is your conclusion about this test? Show the tests and the Python code you would use, "
+    "and tell us whether we should launch B."
+)
+print(prompt)
+
+
+# %% 11. AI verification: recompute every claim in the answer
+section("11. AI CLAIMS CHECKED AGAINST OUR OWN RECOMPUTATION")
+t_stats = stats.ttest_ind_from_stats(load_b.mean(), load_b.std(ddof=1), len(load_b),
+                                     load_a.mean(), load_a.std(ddof=1), len(load_a), equal_var=False)
+revenue_change = revenue_b / revenue_a - 1
+claims = pd.DataFrame([
+    {"claim": "Conversion A 9.93%, B 10.85%", "recomputed": f"A {p_a:.2%}, B {p_b:.2%}",
+     "method": "conversions / users (section 4)", "verdict": "Accepted"},
+    {"claim": "+0.92 pp, relative lift about 9.2%", "recomputed": f"{diff * 100:.2f} pp, lift {lift:.2%}",
+     "method": "difference and difference / rate A (section 4)", "verdict": "Accepted"},
+    {"claim": "z about 2.60, p about 0.009, significant at 5%",
+     "recomputed": f"z = {z:.4f}, p = {p_z:.4f}; chi-square p = {p_chi2:.4f}; permutation p = {p_perm:.4f}",
+     "method": "hand z-test, chi-square, 10,000-shuffle permutation (section 4)", "verdict": "Accepted"},
+    {"claim": "95% CI about 0.23 to 1.61 pp", "recomputed": f"[{diff_lo * 100:.2f}, {diff_hi * 100:.2f}] pp",
+     "method": "unpooled standard error (section 4)", "verdict": "Accepted"},
+    {"claim": "Refunds 5.79% vs 5.88%, z about 0.11, p about 0.91",
+     "recomputed": f"{refund_a / conv_a:.2%} vs {refund_b / conv_b:.2%}, z = {z_refund:.3f}, p = {p_refund:.4f}",
+     "method": "two-proportion z-test among converters (section 5)", "verdict": "Accepted"},
+    {"claim": "Refunds are not affected / unchanged",
+     "recomputed": f"fail to reject at {FAMILY_ALPHA:.4f}; 95% CI [{r_lo * 100:.2f}, {r_hi * 100:.2f}] pp",
+     "method": "difference CI (section 5)", "verdict": "Corrected"},
+    {"claim": "B 0.11 s (4.6%) slower, t about 7.7, p < 0.001",
+     "recomputed": f"{load_diff:.3f} s ({load_diff / load_a.mean():.1%}), t = {load_test.statistic:.3f}, "
+                   f"p = {load_test.pvalue:.3g}; from summary stats t = {t_stats.statistic:.3f}",
+     "method": "Welch t-test on raw data and from summary statistics (section 5)", "verdict": "Accepted"},
+    {"claim": "The slower page load is negligible and unlikely to matter",
+     "recomputed": f"significant at the family alpha {FAMILY_ALPHA:.4f}: guardrail breached = {load_breached}",
+     "method": "pre-written guardrail rule (AB_PLAN.md)", "verdict": "Rejected"},
+    {"claim": "Launch the one-page checkout", "recomputed": f"{decision} ({rule})",
+     "method": "pre-written decision rule (section 9)", "verdict": "Rejected"},
+    {"claim": "Roughly 9% more revenue if order value stays the same",
+     "recomputed": f"order value B - A = {order_b.mean() - order_a.mean():.2f} EGP (p = {aov_test.pvalue:.4f}); "
+                   f"revenue per visitor {revenue_change:+.1%} (descriptive)",
+     "method": "Welch t-test on order value and revenue per visitor (sections 5 and 9)", "verdict": "Corrected"},
+])
+assert claims["verdict"].isin(["Accepted", "Corrected", "Rejected"]).all()
+with pd.option_context("display.max_colwidth", 120):
+    print(claims.to_string(index=False))
+print("\nVerdicts:", claims["verdict"].value_counts().to_dict())
+print("Check of the inputs: every number in the prompt matches sections 3 to 5 above.")
+print(f"Wording: the answer tests both guardrails at 0.05; with the planned family alpha {FAMILY_ALPHA:.4f} "
+      f"refunds still fail to reject (p = {p_refund:.4f}) and page load is still significant (p = {load_test.pvalue:.3g}).")
