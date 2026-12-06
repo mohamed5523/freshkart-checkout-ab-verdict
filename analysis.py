@@ -125,3 +125,89 @@ print(f"Balance chi-square = {balance.statistic:.3f}, dof = {balance.dof}, p = {
 print("Interpretation: A and B have the same device mix within chance, so device does not bias the comparison."
       if balance.pvalue >= ALPHA else
       "Interpretation: the device mix differs between A and B, so device could bias the comparison.")
+
+
+# %% 3. Descriptive summary
+section("3. DESCRIPTIVE SUMMARY")
+converters = df[df["converted"] == 1]
+summary = df.groupby("group").agg(users=("user_id", "count"), conversions=("converted", "sum"))
+summary["conversion_rate"] = (summary["conversions"] / summary["users"]).round(4)
+order_stats = converters.groupby("group")["order_value_egp"].agg(["mean", "median", "std", "skew"]).round(2)
+print(summary.join(order_stats.add_prefix("order_")).to_string())
+print("\nPage-load time (seconds) by group:")
+print(df.groupby("group")["page_load_seconds"].describe().round(3).to_string())
+
+counts = summary["conversions"]
+users = summary["users"]
+x_a, n_a, x_b, n_b = counts["A"], users["A"], counts["B"], users["B"]
+p_a, p_b = x_a / n_a, x_b / n_b
+
+fig, ax = plt.subplots(figsize=(8, 5))
+cis = [diff_ci(0, 1, x, n)[1:] for x, n in [(x_a, n_a), (x_b, n_b)]]
+errors = np.array([[p - ci[0], ci[1] - p] for p, ci in zip([p_a, p_b], cis)]).T
+bars = ax.bar(["A: three-step", "B: one-page"], [p_a, p_b], yerr=errors, capsize=8,
+              color=[COLORS["A"], COLORS["B"]], width=0.55)
+ax.bar_label(bars, labels=[f"{p_a:.2%}\n(n = {n_a:,})", f"{p_b:.2%}\n(n = {n_b:,})"], padding=14)
+ax.set_ylim(0, 0.16)
+ax.yaxis.set_major_formatter(as_percent)
+ax.set_xlabel("Checkout version")
+ax.set_ylabel("Purchase conversion (% of users)")
+ax.set_title(f"B converts {(p_b - p_a) * 100:.2f} percentage points more than A\n"
+             "(95% confidence intervals, day 14, PRE-PLANNED)")
+save(fig, "fig1_conversion_by_group.png")
+
+fig, axes = plt.subplots(1, 2, figsize=(13, 4.5), sharey=True)
+bins = np.linspace(0, converters["order_value_egp"].quantile(0.995), 50)
+for ax, grp in zip(axes, ["A", "B"]):
+    values = converters.loc[converters["group"] == grp, "order_value_egp"]
+    ax.hist(values, bins=bins, color=COLORS[grp])
+    ax.axvline(values.median(), color=TEXT_COLOR, linestyle="--", label=f"median {order_stats.loc[grp, 'median']:.2f} EGP")
+    ax.set_title(f"Group {grp} (n = {len(values):,} converters)")
+    ax.set_xlabel("Order value (EGP)")
+    ax.legend(frameon=False)
+axes[0].set_ylabel("Number of orders")
+fig.suptitle("Order values are right-skewed with a similar shape in A and B "
+             f"(top 0.5% beyond {bins[-1]:,.0f} EGP not drawn)", fontsize=13)
+fig.tight_layout()
+save(fig, "fig2_order_value_distribution.png")
+
+
+# %% 4. Primary metric: conversion, three methods
+section("4. PRIMARY METRIC: CONVERSION")
+print(f"A: {x_a} / {n_a} = {p_a:.4%} | B: {x_b} / {n_b} = {p_b:.4%}")
+pooled = (x_a + x_b) / (n_a + n_b)
+se_pooled = np.sqrt(pooled * (1 - pooled) * (1 / n_a + 1 / n_b))
+z, p_z = two_proportion_z(x_a, n_a, x_b, n_b)
+print(f"Pooled proportion {pooled:.5f} | pooled SE {se_pooled:.5f} | z = {z:.4f} | two-sided p = {p_z:.4f}")
+
+table = [[x_a, n_a - x_a], [x_b, n_b - x_b]]
+chi2, p_chi2, _, _ = stats.chi2_contingency(table, correction=False)
+print(f"Chi-square (correction=False) = {chi2:.4f} | z squared = {z ** 2:.4f} | p = {p_chi2:.4f}")
+assert np.isclose(chi2, z ** 2)
+
+outcomes = df["converted"].to_numpy()
+is_b = (df["group"] == "B").to_numpy()
+observed = outcomes[is_b].mean() - outcomes[~is_b].mean()
+perm_diffs = np.empty(N_PERM)
+for i in range(N_PERM):
+    shuffled = rng.permutation(outcomes)          # shuffle the pooled outcomes, keep the group sizes
+    perm_diffs[i] = shuffled[is_b].mean() - shuffled[~is_b].mean()
+p_perm = np.mean(np.abs(perm_diffs) >= abs(observed))
+print(f"Permutation test: {N_PERM} shuffles, observed difference {observed:.5f}, p = {p_perm:.4f}")
+
+methods = pd.DataFrame({
+    "method": ["hand-built z-test", "chi-square 2x2 (correction=False)", f"permutation ({N_PERM} shuffles)"],
+    "statistic": [round(z, 4), round(chi2, 4), round(observed, 5)],
+    "p_value": [round(p_z, 4), round(p_chi2, 4), round(p_perm, 4)],
+})
+methods["decision_at_0.05"] = np.where(methods["p_value"] < ALPHA, "reject H0", "fail to reject H0")
+print("\n" + methods.to_string(index=False))
+
+diff, diff_lo, diff_hi = diff_ci(x_a, n_a, x_b, n_b)
+lift, lift_lo, lift_hi = diff / p_a, diff_lo / p_a, diff_hi / p_a
+print(f"\nAbsolute difference B - A: {diff * 100:.2f} pp, 95% CI [{diff_lo * 100:.2f}, {diff_hi * 100:.2f}] pp "
+      f"| includes zero: {diff_lo <= 0 <= diff_hi}")
+print(f"Relative lift of B over A: {lift:.2%}, 95% CI [{lift_lo:.2%}, {lift_hi:.2%}] "
+      f"| includes zero: {lift_lo <= 0 <= lift_hi}")
+print(f"In words: the true gain could be as small as {diff_lo * 100:.2f} pp or as large as {diff_hi * 100:.2f} pp; "
+      f"the planned MDE of {MDE * 100:.0f} pp is {'inside' if diff_lo <= MDE <= diff_hi else 'outside'} the interval.")
