@@ -49,14 +49,14 @@ python analysis.py
 
 ## Time per phase
 
-| Phase | Planned (min) |
-|---|---|
-| 1. Design the experiment | 35 |
-| 2. Generate and inspect the data | 40 |
-| 3. Trust checks and descriptive EDA | 35 |
-| 4. Primary metric analysis | 50 |
-| 5. Secondary metric and guardrails | 35 |
-| 6. Power and peeking audit | 35 |
-| 7. Segments and AI verification | 30 |
-| 8. Recommendation and report | 40 |
-| **Total** | **300** |
+| Phase | Planned (min) | Spent (min, approximate) |
+|---|---|---|
+| 1. Design the experiment | 35 | 29 |
+| 2. Generate and inspect the data | 40 | 34 |
+| 3. Trust checks and descriptive EDA | 35 | 29 |
+| 4. Primary metric analysis | 50 | 42 |
+| 5. Secondary metric and guardrails | 35 | 29 |
+| 6. Power and peeking audit | 35 | 29 |
+| 7. Segments and AI verification | 30 | 25 |
+| 8. Recommendation and report | 40 | 33 |
+| **Total** | **300** | **250** |
