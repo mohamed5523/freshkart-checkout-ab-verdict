@@ -211,3 +211,54 @@ print(f"Relative lift of B over A: {lift:.2%}, 95% CI [{lift_lo:.2%}, {lift_hi:.
       f"| includes zero: {lift_lo <= 0 <= lift_hi}")
 print(f"In words: the true gain could be as small as {diff_lo * 100:.2f} pp or as large as {diff_hi * 100:.2f} pp; "
       f"the planned MDE of {MDE * 100:.0f} pp is {'inside' if diff_lo <= MDE <= diff_hi else 'outside'} the interval.")
+
+
+# %% 5. Secondary metric and guardrails (Bonferroni family)
+section(f"5. SECONDARY METRIC AND GUARDRAILS (family alpha = {ALPHA} / 3 = {FAMILY_ALPHA:.4f})")
+order_a = converters.loc[converters["group"] == "A", "order_value_egp"].to_numpy()
+order_b = converters.loc[converters["group"] == "B", "order_value_egp"].to_numpy()
+aov_test = stats.ttest_ind(order_b, order_a, equal_var=False)
+aov_ci = aov_test.confidence_interval(confidence_level=0.95)
+print(f"Average order value: A {order_a.mean():.2f} EGP (n = {len(order_a)}) | B {order_b.mean():.2f} EGP "
+      f"(n = {len(order_b)})")
+print(f"  Welch t = {aov_test.statistic:.3f}, p = {aov_test.pvalue:.4f}, difference B - A = "
+      f"{order_b.mean() - order_a.mean():.2f} EGP, 95% CI [{aov_ci.low:.2f}, {aov_ci.high:.2f}] | "
+      f"{label(aov_test.pvalue, FAMILY_ALPHA)}")
+for grp, values in [("A", order_a), ("B", order_b)]:
+    boot = stats.bootstrap((values,), np.median, n_resamples=10_000, confidence_level=0.95,
+                           method="percentile", rng=np.random.default_rng(SEED))
+    print(f"  median order value {grp}: {order_stats.loc[grp, 'median']:.2f} EGP, 95% bootstrap CI "
+          f"[{boot.confidence_interval.low:.2f}, {boot.confidence_interval.high:.2f}]")
+
+refund_a, refund_b = converters.groupby("group")["refunded"].sum()[["A", "B"]]
+conv_a, conv_b = len(order_a), len(order_b)
+z_refund, p_refund = two_proportion_z(refund_a, conv_a, refund_b, conv_b)
+r_diff, r_lo, r_hi = diff_ci(refund_a, conv_a, refund_b, conv_b)
+refund_breached = p_refund < FAMILY_ALPHA and r_diff > 0
+print(f"\nRefund rate among converters: A {refund_a}/{conv_a} = {refund_a / conv_a:.2%} | "
+      f"B {refund_b}/{conv_b} = {refund_b / conv_b:.2%}")
+print(f"  z = {z_refund:.3f}, p = {p_refund:.4f}, difference B - A = {r_diff * 100:.2f} pp, 95% CI "
+      f"[{r_lo * 100:.2f}, {r_hi * 100:.2f}] pp | {label(p_refund, FAMILY_ALPHA)} | breached: {refund_breached}")
+
+load_a = df.loc[df["group"] == "A", "page_load_seconds"].to_numpy()
+load_b = df.loc[df["group"] == "B", "page_load_seconds"].to_numpy()
+load_test = stats.ttest_ind(load_b, load_a, equal_var=False)
+load_ci = load_test.confidence_interval(confidence_level=0.95)
+load_diff = load_b.mean() - load_a.mean()
+load_breached = load_test.pvalue < FAMILY_ALPHA and load_diff > 0
+print(f"\nPage-load time: A {load_a.mean():.3f} s (n = {len(load_a)}) | B {load_b.mean():.3f} s (n = {len(load_b)})")
+print(f"  Welch t = {load_test.statistic:.3f}, p = {load_test.pvalue:.3g}, difference B - A = {load_diff:.3f} s, "
+      f"95% CI [{load_ci.low:.3f}, {load_ci.high:.3f}] s ({load_diff / load_a.mean():.1%} slower) | "
+      f"{label(load_test.pvalue, FAMILY_ALPHA)} | breached: {load_breached}")
+
+fig, ax = plt.subplots(figsize=(9, 4.8))
+bins = np.linspace(0, np.quantile(np.concatenate([load_a, load_b]), 0.995), 60)
+for grp, values in [("A", load_a), ("B", load_b)]:
+    ax.hist(values, bins=bins, histtype="step", linewidth=2, color=COLORS[grp],
+            label=f"{grp}: mean {values.mean():.3f} s (n = {len(values):,})")
+ax.set_xlabel("Page-load time (seconds)")
+ax.set_ylabel("Number of users")
+ax.set_title(f"B loads {load_diff:.3f} s slower on average: the page-load guardrail is "
+             f"{'breached' if load_breached else 'not breached'} (alpha {FAMILY_ALPHA:.4f})")
+ax.legend(frameon=False)
+save(fig, "fig5_page_load_by_group.png")
