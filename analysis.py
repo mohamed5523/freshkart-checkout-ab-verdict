@@ -334,3 +334,72 @@ for _ in range(N_PEEK_SIM):
 peeking_rate = false_winners / N_PEEK_SIM
 print(f"\nA/A with 14 daily looks ({N_PEEK_SIM} runs, {group_per_day} users per group per day, stop at the first "
       f"p < 0.05): false positive rate {peeking_rate:.3f}, against 0.05 with one look on day 14")
+
+
+# %% 8. Exploratory segments: device
+section("8. EXPLORATORY SEGMENTS: DEVICE")
+segment_rows = []
+for device in ["mobile", "desktop"]:
+    part = df[df["device"] == device]
+    c = part.groupby("group")["converted"].agg(["sum", "count"])
+    d, lo, hi = diff_ci(c.loc["A", "sum"], c.loc["A", "count"], c.loc["B", "sum"], c.loc["B", "count"])
+    segment_rows.append({"device": device, "users_A": c.loc["A", "count"], "users_B": c.loc["B", "count"],
+                         "conv_A": c.loc["A", "sum"] / c.loc["A", "count"], "conv_B": c.loc["B", "sum"] / c.loc["B", "count"],
+                         "diff_pp": d * 100, "ci_low_pp": lo * 100, "ci_high_pp": hi * 100})
+segments = pd.DataFrame(segment_rows)
+print(segments.round(4).to_string(index=False))
+for row in segments.itertuples():
+    print(f"EXPLORATORY: on {row.device}, B converts {row.conv_B:.2%} (n = {row.users_B}) vs A {row.conv_A:.2%} "
+          f"(n = {row.users_A}), a difference of {row.diff_pp:.2f} pp with 95% CI [{row.ci_low_pp:.2f}, {row.ci_high_pp:.2f}] pp "
+          f"({'includes' if row.ci_low_pp <= 0 <= row.ci_high_pp else 'excludes'} zero).")
+print("EXPLORATORY: device was not in the plan, so these results cannot change the launch decision.")
+
+fig, ax = plt.subplots(figsize=(9, 5))
+x = np.arange(len(segments))
+for offset, grp in [(-0.2, "A"), (0.2, "B")]:
+    rates = segments[f"conv_{grp}"].to_numpy()
+    n = segments[f"users_{grp}"].to_numpy()
+    half = 1.96 * np.sqrt(rates * (1 - rates) / n)
+    bars = ax.bar(x + offset, rates, width=0.38, yerr=half, capsize=6, color=COLORS[grp], label=f"Group {grp}")
+    ax.bar_label(bars, labels=[f"{r:.1%}\nn = {k:,}" for r, k in zip(rates, n)], padding=10, fontsize=9)
+ax.set_xticks(x, segments["device"].str.capitalize())
+ax.set_ylim(0, 0.18)
+ax.yaxis.set_major_formatter(as_percent)
+ax.set_xlabel("Device")
+ax.set_ylabel("Purchase conversion (% of users)")
+mobile, desktop = segments.set_index("device").loc["mobile"], segments.set_index("device").loc["desktop"]
+ax.set_title(f"EXPLORATORY: B's gain is clearer on mobile ({mobile['diff_pp']:+.2f} pp) than on desktop "
+             f"({desktop['diff_pp']:+.2f} pp)\nnot planned, not used for the decision")
+ax.legend(frameon=False)
+save(fig, "fig4_conversion_by_device_segment.png")
+
+
+# %% 9. Decision rule and business translation
+section("9. DECISION RULE (from AB_PLAN.md) AND BUSINESS TRANSLATION")
+significant = p_z < ALPHA and not (diff_lo <= 0 <= diff_hi)
+breached = [name for name, flag in [("refund rate", refund_breached), ("page-load time", load_breached)] if flag]
+if breached:
+    decision, rule = "Do not launch", f"rule 1: guardrail breached ({', '.join(breached)})"
+elif significant and diff_lo > 0:
+    decision, rule = "Launch", "rule 2: significant gain, CI above 0, no guardrail breached"
+elif significant and diff_hi < 0:
+    decision, rule = "Do not launch", "rule 3: B converts significantly worse"
+elif diff_hi < MDE:
+    decision, rule = "Do not launch", "rule 4: not significant and the CI rules out the MDE"
+else:
+    decision, rule = "Extend the test", "rule 5: not significant, a gain of the MDE is still possible"
+print("Primary: p =", round(p_z, 4), "| CI [", round(diff_lo * 100, 2), ",", round(diff_hi * 100, 2), "] pp")
+print("Guardrails breached:", breached or "none")
+print("DECISION:", decision, "|", rule)
+
+per_visitors = 100_000
+extra_orders = diff * per_visitors
+print(f"\nExtra orders per {per_visitors:,} visitors: {extra_orders:.0f} "
+      f"(95% CI {diff_lo * per_visitors:.0f} to {diff_hi * per_visitors:.0f})")
+revenue_a = p_a * order_a.mean()
+revenue_b = p_b * order_b.mean()
+print(f"Revenue per visitor (descriptive): A {revenue_a:.2f} EGP | B {revenue_b:.2f} EGP | "
+      f"difference {revenue_b - revenue_a:.2f} EGP ({revenue_b / revenue_a - 1:.1%}), about "
+      f"{(revenue_b - revenue_a) * per_visitors:,.0f} EGP per {per_visitors:,} visitors")
+print(f"Average order value difference B - A: {order_b.mean() - order_a.mean():.2f} EGP "
+      f"({label(aov_test.pvalue, FAMILY_ALPHA)}), so the revenue picture follows the extra orders, not bigger baskets.")
